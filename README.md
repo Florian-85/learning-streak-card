@@ -114,6 +114,18 @@ with:
 Every number on the card is exactly what the file says; a field you leave out is shown as "—". Allowed fields: `xp`, `streakDays`, `studyHours`, `startedOn` (`"2025-01"`), `title`. Default columns: `xp`, `streakDays`, then `studyHours`. Pick others with `"columns": ["studyHours", "streakDays", "startedOn"]`.
 </details>
 
+## Screenshots
+
+PNG renders of the cards (1800x248), drawn by the renderer from **sample data** (`npm run examples`), not from a real account.
+
+| Card | Image |
+|---|---|
+| Duolingo, dark theme | ![Duolingo card, dark theme](docs/screenshots/card-duolingo-dark.png) |
+| Duolingo, light theme | ![Duolingo card, light theme](docs/screenshots/card-duolingo-light.png) |
+| Duolingo, funky dark theme | ![Duolingo card, funky dark theme](docs/screenshots/card-duolingo-funky-dark.png) |
+| Chess.com, dark theme | ![Chess.com card, dark theme](docs/screenshots/card-chesscom-dark.png) |
+| Manual numbers, light theme | ![Card with manual numbers, light theme](docs/screenshots/card-manual-light.png) |
+
 ## Options
 
 | Option | Values | Default | Used by |
