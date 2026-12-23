@@ -165,3 +165,58 @@ test("commit script fails loudly when the file is missing", { skip: !hasBash }, 
   assert.equal(result.status, 1);
   assert.match(result.stdout, /does not exist/);
 });
+
+// A runner has no Git identity: none from the machine running the tests may leak in.
+function runner() {
+  const noConfig = path.join(workdir(), "empty.gitconfig");
+  fs.writeFileSync(noConfig, "");
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: noConfig, GIT_CONFIG_NOSYSTEM: "1" };
+  for (const name of ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"]) delete env[name];
+  const origin = workdir();
+  git(origin, ["init", "--bare", "-b", "main"]);
+  const clone = () => {
+    const dir = workdir();
+    git(dir, ["clone", origin, "."]);
+    return dir;
+  };
+  const commitAs = (dir, file, text) => {
+    fs.writeFileSync(path.join(dir, file), text);
+    git(dir, ["add", file]);
+    git(dir, ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-m", file]);
+  };
+  const repo = clone();
+  git(repo, ["checkout", "-b", "main"]);
+  git(repo, ["config", "user.useConfigOnly", "true"]); // no guessing an identity from the host name
+  commitAs(repo, "README.md", "# consumer\n");
+  git(repo, ["push", "-u", "origin", "main"]);
+  const script = path.join(ROOT, "scripts", "commit-if-changed.sh").replace(/\\/g, "/");
+  const run = () => spawnSync("bash", [script, "card.svg"], { cwd: repo, encoding: "utf8", env });
+  const someoneElsePushes = () => {
+    const other = clone();
+    commitAs(other, "other.md", "x\n");
+    assert.equal(git(other, ["push"]).status, 0);
+  };
+  const published = () => git(origin, ["show", "main:card.svg"]).stdout;
+  return { repo, run, someoneElsePushes, published };
+}
+
+test("commit script still publishes when someone else pushed in the meantime", { skip: !hasBash }, () => {
+  const { repo, run, someoneElsePushes, published } = runner();
+  someoneElsePushes();
+  fs.writeFileSync(path.join(repo, "card.svg"), "<svg/>\n");
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(published(), "<svg/>\n");
+  assert.match(git(repo, ["log", "-1", "--format=%an/%cn"]).stdout, /^github-actions\[bot\]\/github-actions\[bot\]/);
+});
+
+test("commit script also publishes then when an earlier step left a tracked file modified", { skip: !hasBash }, () => {
+  const { repo, run, someoneElsePushes, published } = runner();
+  someoneElsePushes();
+  fs.writeFileSync(path.join(repo, "card.svg"), "<svg/>\n");
+  fs.writeFileSync(path.join(repo, "README.md"), "# edited by an earlier step\n");
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(published(), "<svg/>\n");
+  assert.equal(fs.readFileSync(path.join(repo, "README.md"), "utf8").trim(), "# edited by an earlier step");
+});

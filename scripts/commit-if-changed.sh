@@ -17,13 +17,16 @@ if git diff --cached --quiet -- "$file"; then
   exit 0
 fi
 
-git -c user.name="github-actions[bot]" \
-    -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-    commit -m "$message" -- "$file"
+# A runner has no Git identity, and the rebase below needs one as much as the commit does.
+bot=(git -c user.name="github-actions[bot]"
+     -c user.email="41898282+github-actions[bot]@users.noreply.github.com")
 
-# Another run may have pushed in the meantime: rebase once and retry.
+"${bot[@]}" commit -m "$message" -- "$file"
+
+# Someone else may have pushed in the meantime: rebase once and retry. --autostash keeps
+# whatever earlier steps of the job left modified out of the way, then puts it back.
 if ! git push; then
-  git pull --rebase
+  "${bot[@]}" pull --rebase --autostash
   git push
 fi
 echo "Committed and pushed $file."
