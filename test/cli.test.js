@@ -191,32 +191,43 @@ function runner() {
   git(repo, ["push", "-u", "origin", "main"]);
   const script = path.join(ROOT, "scripts", "commit-if-changed.sh").replace(/\\/g, "/");
   const run = () => spawnSync("bash", [script, "card.svg"], { cwd: repo, encoding: "utf8", env });
-  const someoneElsePushes = () => {
+  const someoneElsePushes = (file = "other.md", text = "x\n") => {
     const other = clone();
-    commitAs(other, "other.md", "x\n");
+    commitAs(other, file, text);
     assert.equal(git(other, ["push"]).status, 0);
   };
-  const published = () => git(origin, ["show", "main:card.svg"]).stdout;
-  return { repo, run, someoneElsePushes, published };
+  const published = (file = "card.svg") => git(origin, ["show", `main:${file}`]).stdout;
+  return { repo, origin, run, someoneElsePushes, published };
 }
 
 test("commit script still publishes when someone else pushed in the meantime", { skip: !hasBash }, () => {
-  const { repo, run, someoneElsePushes, published } = runner();
+  const { repo, origin, run, someoneElsePushes, published } = runner();
   someoneElsePushes();
   fs.writeFileSync(path.join(repo, "card.svg"), "<svg/>\n");
   const result = run();
   assert.equal(result.status, 0, result.stderr);
   assert.equal(published(), "<svg/>\n");
-  assert.match(git(repo, ["log", "-1", "--format=%an/%cn"]).stdout, /^github-actions\[bot\]\/github-actions\[bot\]/);
+  assert.equal(published("other.md"), "x\n");
+  assert.match(git(origin, ["log", "-1", "--format=%an/%cn", "main"]).stdout, /^github-actions\[bot\]\/github-actions\[bot\]/);
+
+  // A second card in the same job, from a checkout that is now behind.
+  fs.writeFileSync(path.join(repo, "card.svg"), "<svg>2</svg>\n");
+  assert.equal(run().status, 0);
+  assert.equal(published(), "<svg>2</svg>\n");
+  assert.equal(published("other.md"), "x\n");
 });
 
-test("commit script also publishes then when an earlier step left a tracked file modified", { skip: !hasBash }, () => {
+test("commit script retry leaves what earlier steps changed exactly as it was", { skip: !hasBash }, () => {
   const { repo, run, someoneElsePushes, published } = runner();
-  someoneElsePushes();
-  fs.writeFileSync(path.join(repo, "card.svg"), "<svg/>\n");
+  someoneElsePushes("README.md", "# edited by someone else\n"); // same line as the local edit below
+  fs.writeFileSync(path.join(repo, "staged.txt"), "staged\n");
+  git(repo, ["add", "staged.txt"]);
   fs.writeFileSync(path.join(repo, "README.md"), "# edited by an earlier step\n");
+  fs.writeFileSync(path.join(repo, "card.svg"), "<svg/>\n");
   const result = run();
   assert.equal(result.status, 0, result.stderr);
   assert.equal(published(), "<svg/>\n");
-  assert.equal(fs.readFileSync(path.join(repo, "README.md"), "utf8").trim(), "# edited by an earlier step");
+  assert.equal(published("README.md"), "# edited by someone else\n");
+  assert.equal(git(repo, ["status", "--porcelain", "--untracked-files=no"]).stdout, " M README.md\nA  staged.txt\n");
+  assert.equal(git(repo, ["stash", "list"]).stdout, "");
 });

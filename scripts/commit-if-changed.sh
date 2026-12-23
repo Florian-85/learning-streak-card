@@ -17,16 +17,31 @@ if git diff --cached --quiet -- "$file"; then
   exit 0
 fi
 
-# A runner has no Git identity, and the rebase below needs one as much as the commit does.
+# A runner has no Git identity: give one to every command that writes a commit.
 bot=(git -c user.name="github-actions[bot]"
      -c user.email="41898282+github-actions[bot]@users.noreply.github.com")
 
 "${bot[@]}" commit -m "$message" -- "$file"
 
-# Someone else may have pushed in the meantime: rebase once and retry. --autostash keeps
-# whatever earlier steps of the job left modified out of the way, then puts it back.
+# Someone else may have pushed in the meantime: retry once, replaying only this file on top of
+# the new remote head. It goes through a private index, so the working tree, the index and
+# whatever earlier steps of the job left in them are never touched (no rebase, no stash).
 if ! git push; then
-  "${bot[@]}" pull --rebase --autostash
-  git push
+  git fetch
+  branch="$(git symbolic-ref --short HEAD)"
+  remote="$(git config "branch.$branch.remote")"
+  ref="$(git config "branch.$branch.merge")"
+  read -r mode _ blob path < <(git ls-tree --full-name HEAD -- "$file")
+  private="$(mktemp -d)"
+  trap 'rm -rf "$private"' EXIT
+  GIT_INDEX_FILE="$private/index" git read-tree '@{upstream}'
+  GIT_INDEX_FILE="$private/index" git update-index --add --cacheinfo "$mode,$blob,$path"
+  tree="$(GIT_INDEX_FILE="$private/index" git write-tree)"
+  if [ "$tree" = "$(git rev-parse '@{upstream}^{tree}')" ]; then
+    echo "The remote already has this $file, nothing to push."
+    exit 0
+  fi
+  retry="$("${bot[@]}" commit-tree "$tree" -p '@{upstream}' -m "$message")"
+  git push "$remote" "$retry:$ref"
 fi
 echo "Committed and pushed $file."
