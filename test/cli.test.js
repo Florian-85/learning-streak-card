@@ -190,7 +190,7 @@ function runner() {
   commitAs(repo, "README.md", "# consumer\n");
   git(repo, ["push", "-u", "origin", "main"]);
   const script = path.join(ROOT, "scripts", "commit-if-changed.sh").replace(/\\/g, "/");
-  const run = () => spawnSync("bash", [script, "card.svg"], { cwd: repo, encoding: "utf8", env });
+  const run = (file = "card.svg") => spawnSync("bash", [script, file], { cwd: repo, encoding: "utf8", env });
   const someoneElsePushes = (file = "other.md", text = "x\n") => {
     const other = clone();
     commitAs(other, file, text);
@@ -230,4 +230,26 @@ test("commit script retry leaves what earlier steps changed exactly as it was", 
   assert.equal(published("README.md"), "# edited by someone else\n");
   assert.equal(git(repo, ["status", "--porcelain", "--untracked-files=no"]).stdout, " M README.md\nA  staged.txt\n");
   assert.equal(git(repo, ["stash", "list"]).stdout, "");
+});
+
+test("commit script retry publishes a path with accents and spaces under its real name", { skip: !hasBash }, () => {
+  const { repo, origin, run, someoneElsePushes, published } = runner();
+  someoneElsePushes();
+  const file = "ma série.svg";
+  fs.writeFileSync(path.join(repo, file), "<svg/>\n");
+  const result = run(file);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(published(file), "<svg/>\n");
+  assert.equal(git(origin, ["ls-tree", "-z", "--name-only", "main"]).stdout, `README.md\0${file}\0other.md\0`);
+});
+
+test("commit script retry pushes nothing when the remote already has the same card", { skip: !hasBash }, () => {
+  const { repo, origin, run, someoneElsePushes } = runner();
+  someoneElsePushes("card.svg", "<svg/>\n");
+  const head = git(origin, ["rev-parse", "main"]).stdout;
+  fs.writeFileSync(path.join(repo, "card.svg"), "<svg/>\n");
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /nothing to push/);
+  assert.equal(git(origin, ["rev-parse", "main"]).stdout, head);
 });

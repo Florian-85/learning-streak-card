@@ -31,11 +31,11 @@ if ! git push; then
   branch="$(git symbolic-ref --short HEAD)"
   remote="$(git config "branch.$branch.remote")"
   ref="$(git config "branch.$branch.merge")"
-  read -r mode _ blob path < <(git ls-tree --full-name HEAD -- "$file")
   private="$(mktemp -d)"
   trap 'rm -rf "$private"' EXIT
   GIT_INDEX_FILE="$private/index" git read-tree '@{upstream}'
-  GIT_INDEX_FILE="$private/index" git update-index --add --cacheinfo "$mode,$blob,$path"
+  # -z end to end: without it git quotes accented paths, and the quotes would become the name.
+  git ls-tree -z --full-name HEAD -- "$file" | GIT_INDEX_FILE="$private/index" git update-index -z --index-info
   tree="$(GIT_INDEX_FILE="$private/index" git write-tree)"
   if [ "$tree" = "$(git rev-parse '@{upstream}^{tree}')" ]; then
     echo "The remote already has this $file, nothing to push."
