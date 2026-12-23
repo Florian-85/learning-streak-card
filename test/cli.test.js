@@ -243,6 +243,16 @@ test("commit script retry publishes a path with accents and spaces under its rea
   assert.equal(git(origin, ["ls-tree", "-z", "--name-only", "main"]).stdout, `README.md\0${file}\0other.md\0`);
 });
 
+test("commit script retry replaces an older card on the remote and keeps the other files", { skip: !hasBash }, () => {
+  const { repo, run, someoneElsePushes, published } = runner();
+  someoneElsePushes("card.svg", "<svg>old</svg>\n");
+  fs.writeFileSync(path.join(repo, "card.svg"), "<svg>new</svg>\n");
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(published(), "<svg>new</svg>\n");
+  assert.equal(published("README.md"), "# consumer\n");
+});
+
 test("commit script retry pushes nothing when the remote already has the same card", { skip: !hasBash }, () => {
   const { repo, origin, run, someoneElsePushes } = runner();
   someoneElsePushes("card.svg", "<svg/>\n");
