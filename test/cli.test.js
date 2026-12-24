@@ -263,3 +263,36 @@ test("commit script retry pushes nothing when the remote already has the same ca
   assert.match(result.stdout, /nothing to push/);
   assert.equal(git(origin, ["rev-parse", "main"]).stdout, head);
 });
+
+test("commit script writes nothing on retry when git push is redirected elsewhere", { skip: !hasBash }, () => {
+  for (const [key, value] of [["remote.origin.push", "HEAD:refs/heads/cards"], ["remote.origin.pushurl", null]]) {
+    const { repo, origin, run, someoneElsePushes } = runner();
+    let target = origin;
+    let branch = "cards";
+    if (value === null) {
+      // Pushes go to another repository, which is ahead: the first push is rejected.
+      target = workdir();
+      git(origin, ["clone", "--bare", origin, target]);
+      branch = "main";
+      const other = workdir();
+      git(other, ["clone", target, "."]);
+      git(other, ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "ahead"]);
+      git(other, ["push"]);
+    } else {
+      git(origin, ["branch", "cards", "main"]);
+      const other = workdir();
+      git(other, ["clone", "-b", "cards", origin, "."]);
+      git(other, ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "ahead"]);
+      git(other, ["push"]);
+    }
+    git(repo, ["config", key, value ?? target]);
+    someoneElsePushes();
+    const tips = () => [git(origin, ["rev-parse", "main"]).stdout, git(target, ["rev-parse", branch]).stdout];
+    const before = tips();
+    fs.writeFileSync(path.join(repo, "card.svg"), "<svg/>\n");
+    const result = run();
+    assert.equal(result.status, 1, `${key}: ${result.stdout}`);
+    assert.match(result.stdout, /::error::.*not published/);
+    assert.deepEqual(tips(), before, key);
+  }
+});

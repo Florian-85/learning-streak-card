@@ -27,10 +27,18 @@ bot=(git -c user.name="github-actions[bot]"
 # the new remote head. It goes through a private index, so the working tree, the index and
 # whatever earlier steps of the job left in them are never touched (no rebase, no stash).
 if ! git push; then
-  git fetch
   branch="$(git symbolic-ref --short HEAD)"
   remote="$(git config "branch.$branch.remote")"
   ref="$(git config "branch.$branch.merge")"
+  # The retry targets the tracked branch. If git push is configured to go anywhere else, write
+  # nothing rather than publish the card in the wrong place and report success.
+  if [ "$(git rev-parse --symbolic-full-name '@{push}' 2>/dev/null)" != "$(git rev-parse --symbolic-full-name '@{upstream}')" ] ||
+     git config "remote.$remote.push" >/dev/null ||
+     [ "$(git remote get-url --push "$remote")" != "$(git remote get-url "$remote")" ]; then
+    echo "::error::Push refused, and git push is redirected by this repository's configuration: $file was not published."
+    exit 1
+  fi
+  git fetch
   private="$(mktemp -d)"
   trap 'rm -rf "$private"' EXIT
   GIT_INDEX_FILE="$private/index" git read-tree '@{upstream}'
