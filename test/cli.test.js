@@ -165,3 +165,134 @@ test("commit script fails loudly when the file is missing", { skip: !hasBash }, 
   assert.equal(result.status, 1);
   assert.match(result.stdout, /does not exist/);
 });
+
+// A runner has no Git identity: none from the machine running the tests may leak in.
+function runner() {
+  const noConfig = path.join(workdir(), "empty.gitconfig");
+  fs.writeFileSync(noConfig, "");
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: noConfig, GIT_CONFIG_NOSYSTEM: "1" };
+  for (const name of ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"]) delete env[name];
+  const origin = workdir();
+  git(origin, ["init", "--bare", "-b", "main"]);
+  const clone = () => {
+    const dir = workdir();
+    git(dir, ["clone", origin, "."]);
+    return dir;
+  };
+  const commitAs = (dir, file, text) => {
+    fs.writeFileSync(path.join(dir, file), text);
+    git(dir, ["add", file]);
+    git(dir, ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-m", file]);
+  };
+  const repo = clone();
+  git(repo, ["checkout", "-b", "main"]);
+  git(repo, ["config", "user.useConfigOnly", "true"]); // no guessing an identity from the host name
+  commitAs(repo, "README.md", "# consumer\n");
+  git(repo, ["push", "-u", "origin", "main"]);
+  const script = path.join(ROOT, "scripts", "commit-if-changed.sh").replace(/\\/g, "/");
+  const run = (file = "card.svg") => spawnSync("bash", [script, file], { cwd: repo, encoding: "utf8", env });
+  const someoneElsePushes = (file = "other.md", text = "x\n") => {
+    const other = clone();
+    commitAs(other, file, text);
+    assert.equal(git(other, ["push"]).status, 0);
+  };
+  const published = (file = "card.svg") => git(origin, ["show", `main:${file}`]).stdout;
+  return { repo, origin, run, someoneElsePushes, published };
+}
+
+test("commit script still publishes when someone else pushed in the meantime", { skip: !hasBash }, () => {
+  const { repo, origin, run, someoneElsePushes, published } = runner();
+  someoneElsePushes();
+  fs.writeFileSync(path.join(repo, "card.svg"), "<svg/>\n");
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(published(), "<svg/>\n");
+  assert.equal(published("other.md"), "x\n");
+  assert.match(git(origin, ["log", "-1", "--format=%an/%cn", "main"]).stdout, /^github-actions\[bot\]\/github-actions\[bot\]/);
+
+  // A second card in the same job, from a checkout that is now behind.
+  fs.writeFileSync(path.join(repo, "card.svg"), "<svg>2</svg>\n");
+  assert.equal(run().status, 0);
+  assert.equal(published(), "<svg>2</svg>\n");
+  assert.equal(published("other.md"), "x\n");
+});
+
+test("commit script retry leaves what earlier steps changed exactly as it was", { skip: !hasBash }, () => {
+  const { repo, run, someoneElsePushes, published } = runner();
+  someoneElsePushes("README.md", "# edited by someone else\n"); // same line as the local edit below
+  fs.writeFileSync(path.join(repo, "staged.txt"), "staged\n");
+  git(repo, ["add", "staged.txt"]);
+  fs.writeFileSync(path.join(repo, "README.md"), "# edited by an earlier step\n");
+  fs.writeFileSync(path.join(repo, "card.svg"), "<svg/>\n");
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(published(), "<svg/>\n");
+  assert.equal(published("README.md"), "# edited by someone else\n");
+  assert.equal(git(repo, ["status", "--porcelain", "--untracked-files=no"]).stdout, " M README.md\nA  staged.txt\n");
+  assert.equal(git(repo, ["stash", "list"]).stdout, "");
+});
+
+test("commit script retry publishes a path with accents and spaces under its real name", { skip: !hasBash }, () => {
+  const { repo, origin, run, someoneElsePushes, published } = runner();
+  someoneElsePushes();
+  const file = "ma série.svg";
+  fs.writeFileSync(path.join(repo, file), "<svg/>\n");
+  const result = run(file);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(published(file), "<svg/>\n");
+  assert.equal(git(origin, ["ls-tree", "-z", "--name-only", "main"]).stdout, `README.md\0${file}\0other.md\0`);
+});
+
+test("commit script retry replaces an older card on the remote and keeps the other files", { skip: !hasBash }, () => {
+  const { repo, run, someoneElsePushes, published } = runner();
+  someoneElsePushes("card.svg", "<svg>old</svg>\n");
+  fs.writeFileSync(path.join(repo, "card.svg"), "<svg>new</svg>\n");
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(published(), "<svg>new</svg>\n");
+  assert.equal(published("README.md"), "# consumer\n");
+});
+
+test("commit script retry pushes nothing when the remote already has the same card", { skip: !hasBash }, () => {
+  const { repo, origin, run, someoneElsePushes } = runner();
+  someoneElsePushes("card.svg", "<svg/>\n");
+  const head = git(origin, ["rev-parse", "main"]).stdout;
+  fs.writeFileSync(path.join(repo, "card.svg"), "<svg/>\n");
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /nothing to push/);
+  assert.equal(git(origin, ["rev-parse", "main"]).stdout, head);
+});
+
+test("commit script writes nothing on retry when git push is redirected elsewhere", { skip: !hasBash }, () => {
+  for (const [key, value] of [["remote.origin.push", "HEAD:refs/heads/cards"], ["remote.origin.pushurl", null]]) {
+    const { repo, origin, run, someoneElsePushes } = runner();
+    let target = origin;
+    let branch = "cards";
+    if (value === null) {
+      // Pushes go to another repository, which is ahead: the first push is rejected.
+      target = workdir();
+      git(origin, ["clone", "--bare", origin, target]);
+      branch = "main";
+      const other = workdir();
+      git(other, ["clone", target, "."]);
+      git(other, ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "ahead"]);
+      git(other, ["push"]);
+    } else {
+      git(origin, ["branch", "cards", "main"]);
+      const other = workdir();
+      git(other, ["clone", "-b", "cards", origin, "."]);
+      git(other, ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "ahead"]);
+      git(other, ["push"]);
+    }
+    git(repo, ["config", key, value ?? target]);
+    someoneElsePushes();
+    const tips = () => [git(origin, ["rev-parse", "main"]).stdout, git(target, ["rev-parse", branch]).stdout];
+    const before = tips();
+    fs.writeFileSync(path.join(repo, "card.svg"), "<svg/>\n");
+    const result = run();
+    assert.equal(result.status, 1, `${key}: ${result.stdout}`);
+    assert.match(result.stdout, /::error::.*not published/);
+    assert.deepEqual(tips(), before, key);
+  }
+});
