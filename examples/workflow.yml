@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: Florian-85/learning-streak-card@v0.1
+      - uses: Florian-85/learning-streak-card@v0.1.1
         with:
           provider: duolingo            # duolingo | chesscom | manual
           username: YOUR_DUOLINGO_USERNAME

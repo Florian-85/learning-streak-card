@@ -10,7 +10,7 @@ One SVG card for your learning: experience points, current streak and the age of
 
 > The cards in this README are real output of the renderer, drawn from **sample data** (`npm run examples`), not from a real account.
 
-> **Status: v0.1**, first public version. Pin `@v0.1` in your workflow; breaking changes will get a new tag.
+> **Status: v0.1.1.** Pin `@v0.1.1` in your workflow; breaking changes will get a new tag. If you use `@v0.1`, switch: it can fail to publish the card when another commit lands during the run.
 
 ## ⚡ Quick setup
 
@@ -44,7 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: Florian-85/learning-streak-card@v0.1
+      - uses: Florian-85/learning-streak-card@v0.1.1
         with:
           provider: duolingo            # duolingo | chesscom | manual
           username: YOUR_DUOLINGO_USERNAME
